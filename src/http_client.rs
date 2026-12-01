@@ -2,8 +2,7 @@ use reqwest::{Client, Method};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::app::HttpMethod;
-use crate::request::HttpRequest;
+use crate::request::{HttpMethod, HttpRequest};
 use crate::response::HttpResponse;
 
 #[derive(Clone)]

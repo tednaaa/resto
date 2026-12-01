@@ -1,14 +1,4 @@
-use ratatui::{
-	Terminal,
-	backend::CrosstermBackend,
-	crossterm::{
-		event::{DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, poll, read},
-		execute,
-		terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-	},
-};
-use std::io;
-use std::time::Duration;
+use gpui_kit::{AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 mod app;
 mod curl;
@@ -19,53 +9,32 @@ mod response;
 mod ui;
 mod utils;
 mod vim;
+mod vim_editor;
 
-use app::App;
+use app::Resto;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
 	logger::initialize_logging()?;
-	enable_raw_mode()?;
-	let mut stdout = io::stdout();
-	execute!(stdout, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)?;
-	let backend = CrosstermBackend::new(stdout);
-	let mut terminal = Terminal::new(backend)?;
+	let runtime = tokio::runtime::Runtime::new()?;
+	let runtime_handle = runtime.handle().clone();
 
-	let mut app = App::new();
-	let res = run_app(&mut terminal, &mut app);
+	gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+		gpui_kit::init(cx);
+		cx.on_window_closed(|cx, _| cx.quit()).detach();
 
-	disable_raw_mode()?;
-	execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)?;
-	terminal.show_cursor()?;
+		let options = WindowOptions {
+			titlebar: Some(TitlebarOptions { title: Some(env!("CARGO_PKG_NAME").into()), ..Default::default() }),
+			window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(820.)), cx))),
+			..Default::default()
+		};
 
-	if let Err(error) = res {
-		println!("Error: {error}");
-	}
+		if let Err(error) =
+			gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Resto::new(runtime_handle, window, cx)))
+		{
+			tracing::error!("failed to open window: {error}");
+			cx.quit();
+		}
+	});
 
 	Ok(())
-}
-
-fn run_app(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>, app: &mut App) -> anyhow::Result<()> {
-	loop {
-		terminal.draw(|frame| ui::draw(frame, app))?;
-
-		if poll(Duration::from_millis(50))? {
-			if let Ok(event) = read() {
-				match event {
-					Event::Key(key) => {
-						let should_quit = app.handle_key_event(key)?;
-						if should_quit {
-							return Ok(());
-						}
-					},
-					Event::Paste(text) => {
-						app.handle_paste(&text)?;
-					},
-					_ => {},
-				}
-			}
-		}
-
-		app.update();
-	}
 }

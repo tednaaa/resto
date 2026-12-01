@@ -2,7 +2,73 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-use crate::{app::HttpMethod, utils::format_key_values::format_key_values};
+use crate::utils::format_key_values::format_key_values;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HttpMethod {
+	Get,
+	Post,
+	Put,
+	Delete,
+	Patch,
+	Head,
+	Options,
+}
+
+impl std::str::FromStr for HttpMethod {
+	type Err = String;
+
+	fn from_str(s: &str) -> anyhow::Result<Self, Self::Err> {
+		match s.to_uppercase().as_str() {
+			"GET" => Ok(Self::Get),
+			"POST" => Ok(Self::Post),
+			"PUT" => Ok(Self::Put),
+			"PATCH" => Ok(Self::Patch),
+			"DELETE" => Ok(Self::Delete),
+			"HEAD" => Ok(Self::Head),
+			"OPTIONS" => Ok(Self::Options),
+			_ => Err(format!("Unknown HTTP method: {s}")),
+		}
+	}
+}
+
+impl HttpMethod {
+	pub const fn as_str(&self) -> &str {
+		match self {
+			Self::Get => "GET",
+			Self::Post => "POST",
+			Self::Put => "PUT",
+			Self::Patch => "PATCH",
+			Self::Delete => "DELETE",
+			Self::Head => "HEAD",
+			Self::Options => "OPTIONS",
+		}
+	}
+
+	pub const fn next(&self) -> Self {
+		match self {
+			Self::Get => Self::Post,
+			Self::Post => Self::Put,
+			Self::Put => Self::Patch,
+			Self::Patch => Self::Delete,
+			Self::Delete => Self::Head,
+			Self::Head => Self::Options,
+			Self::Options => Self::Get,
+		}
+	}
+
+	pub const fn previous(&self) -> Self {
+		match self {
+			Self::Get => Self::Options,
+			Self::Post => Self::Get,
+			Self::Put => Self::Post,
+			Self::Patch => Self::Put,
+			Self::Delete => Self::Patch,
+			Self::Head => Self::Delete,
+			Self::Options => Self::Head,
+		}
+	}
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HttpRequest {
@@ -56,10 +122,6 @@ impl HttpRequest {
 
 	pub fn is_valid(&self) -> bool {
 		!self.url.is_empty() && self.url.starts_with("http")
-	}
-
-	pub fn content_type(&self) -> Option<&String> {
-		self.headers.get("Content-Type").or_else(|| self.headers.get("content-type"))
 	}
 
 	pub const fn has_body(&self) -> bool {

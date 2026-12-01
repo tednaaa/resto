@@ -1,4 +1,4 @@
-use crate::{app::HttpMethod, request::HttpRequest};
+use crate::request::{HttpMethod, HttpRequest};
 
 #[derive(Debug)]
 pub enum CurlParseError {
@@ -231,9 +231,9 @@ mod tests {
 		);
 
 		let expected_body = serde_json::to_string_pretty(&json!({
-				"isActive": false,
 				"name": "test",
-				"projectType": "DAILY"
+				"projectType": "DAILY",
+				"isActive": false
 		}))
 		.unwrap();
 		assert_eq!(result.body, expected_body);

@@ -1,14 +1,9 @@
 use std::path::PathBuf;
 
-use lazy_static::lazy_static;
 use tracing_error::ErrorLayer;
 use tracing_subscriber::{self, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
-lazy_static! {
-	pub static ref PROJECT_NAME: String = env!("CARGO_CRATE_NAME").to_uppercase().to_string();
-	pub static ref LOG_ENV: String = format!("{}_LOGLEVEL", PROJECT_NAME.clone());
-	pub static ref LOG_FILE: String = format!("{}.log", env!("CARGO_PKG_NAME"));
-}
+const LOG_FILE: &str = concat!(env!("CARGO_PKG_NAME"), ".log");
 
 pub fn get_data_dir() -> PathBuf {
 	PathBuf::from(".").join(".data")
@@ -17,7 +12,7 @@ pub fn get_data_dir() -> PathBuf {
 pub fn initialize_logging() -> anyhow::Result<()> {
 	let directory = get_data_dir();
 	std::fs::create_dir_all(directory.clone())?;
-	let log_path = directory.join(LOG_FILE.clone());
+	let log_path = directory.join(LOG_FILE);
 	let log_file = std::fs::File::create(log_path)?;
 
 	let file_subscriber = tracing_subscriber::fmt::layer()

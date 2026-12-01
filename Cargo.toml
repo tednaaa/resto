@@ -7,7 +7,7 @@ description = "resto http client"
 homepage = "https://github.com/tednaaa/resto"
 repository = "https://github.com/tednaaa/resto"
 readme = "README.md"
-keywords = ["tui", "http_client"]
+keywords = ["gui", "http_client"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -26,9 +26,7 @@ cast_precision_loss = "allow"
 
 [dependencies]
 clap = { version = "4.5.40", features = ["derive"] }
-crossterm = "0.29"
-ratatui = "0.29"
-tui-textarea = "0.7.0"
+gpui-kit = { version = "=0.12.0", features = ["syntect"] }
 
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", features = ["json"] }
@@ -38,10 +36,8 @@ serde_json = "1.0"
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.17.0", features = ["v4"] }
-arboard = "3.6.0"
 
 tracing-error = "0.2.1"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 directories = "6.0.0"
-lazy_static = "1.5.0"

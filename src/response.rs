@@ -1,4 +1,3 @@
-use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -43,18 +42,6 @@ impl HttpResponse {
 		}
 	}
 
-	pub const fn is_success(&self) -> bool {
-		self.status_code >= 200 && self.status_code < 300
-	}
-
-	pub const fn is_client_error(&self) -> bool {
-		self.status_code >= 400 && self.status_code < 500
-	}
-
-	pub const fn is_server_error(&self) -> bool {
-		self.status_code >= 500
-	}
-
 	pub fn content_type(&self) -> Option<&String> {
 		self.headers.get("content-type").or_else(|| self.headers.get("Content-Type"))
 	}
@@ -91,16 +78,6 @@ impl HttpResponse {
 			format!("{:.1} KB", self.size as f64 / 1024.0)
 		} else {
 			format!("{:.1} MB", self.size as f64 / (1024.0 * 1024.0))
-		}
-	}
-
-	pub const fn status_color(&self) -> Color {
-		match self.status_code {
-			200..=299 => Color::Green,
-			300..=399 => Color::Yellow,
-			400..=499 => Color::Red,
-			500..=599 => Color::Magenta,
-			_ => Color::White,
 		}
 	}
 }
