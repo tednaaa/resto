@@ -4,11 +4,11 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
 	App, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-	Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
-	relative, transparent_black,
+	Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, relative,
+	rems, transparent_black,
 };
 
-use crate::app::{PendingKey, RequestTab, ResponseTab, Resto};
+use crate::app::{PendingKey, RequestTab, ResponseTab, Resto, Screen};
 use crate::request::HttpMethod;
 use crate::vim::Mode;
 
@@ -33,6 +33,11 @@ const HELP_LINES: &[&str] = &[
 	"  dd         - Delete request",
 	"  /          - Filter by URL",
 	"",
+	"Settings:",
+	"  Ctrl-,     - Open / close settings",
+	"  Ctrl-= / - - Zoom in / out",
+	"  Ctrl-0     - Reset zoom",
+	"",
 	"Editors use vim keys; Esc in NORMAL returns here.",
 	"",
 	"Press Esc to close this help screen.",
@@ -51,9 +56,14 @@ impl Render for Resto {
 			.track_focus(&self.focus_handle)
 			.key_context("Resto")
 			.on_key_down(cx.listener(Self::on_key_down))
-			.child(h_flex().flex_1().min_h_0().child(self.render_history(window, cx)).child(self.render_workspace(cx)))
+			.map(|root| match self.screen {
+				Screen::Main => root
+					.child(h_flex().flex_1().min_h_0().child(self.render_history(window, cx)).child(self.render_workspace(cx))),
+				Screen::Settings => root.child(self.render_settings(cx)),
+			})
 			.child(self.render_status_bar(window, cx))
 			.when(self.help_visible, |root| root.child(render_help(cx)))
+			.children(self.render_font_picker(cx))
 	}
 }
 
@@ -71,7 +81,7 @@ impl Resto {
 		v_flex()
 			.id("history")
 			.track_focus(&self.history_focus_handle)
-			.w(px(300.))
+			.w(rems(18.75))
 			.h_full()
 			.flex_none()
 			.border_r_1()
@@ -115,7 +125,7 @@ impl Resto {
 									.gap_2()
 									.child(
 										div()
-											.w(px(56.))
+											.w(rems(3.5))
 											.flex_none()
 											.font_weight(FontWeight::BOLD)
 											.text_color(method_color(&entry.request.method, cx))
@@ -160,13 +170,13 @@ impl Resto {
 		let method = &self.current_request.method;
 
 		h_flex()
-			.h(px(36.))
+			.h(rems(2.25))
 			.flex_none()
 			.gap_2()
 			.child(
 				div()
 					.id("method")
-					.w(px(84.))
+					.w(rems(5.25))
 					.h_full()
 					.flex()
 					.items_center()
@@ -264,15 +274,16 @@ impl Resto {
 				("Press Ctrl-c again to clear history".to_string(), theme.red)
 			},
 			(Some(error), _) => (format!("Error: {error}"), theme.red),
+			_ if self.screen == Screen::Settings => (String::new(), theme.yellow),
 			(None, Some(Mode::Normal)) => ("Leave editor: Esc".to_string(), theme.yellow),
 			(None, Some(_)) => (String::new(), theme.yellow),
 			(None, None) => {
-				("Help: ? | Switch focus: Tab | Change method: m/M | Send request: Enter".to_string(), theme.yellow)
+				("Help: ? | Switch focus: Tab | Send request: Enter | Settings: Ctrl-,".to_string(), theme.yellow)
 			},
 		};
 
 		h_flex()
-			.h(px(26.))
+			.h(rems(1.625))
 			.flex_none()
 			.px_3()
 			.gap_3()
@@ -313,7 +324,7 @@ fn render_help(cx: &App) -> impl IntoElement {
 
 	div().absolute().inset_0().flex().items_center().justify_center().bg(theme.overlay).child(
 		v_flex()
-			.w(px(560.))
+			.w(rems(35.))
 			.p_4()
 			.rounded_lg()
 			.border_1()
@@ -321,7 +332,7 @@ fn render_help(cx: &App) -> impl IntoElement {
 			.bg(theme.popover)
 			.text_color(theme.popover_foreground)
 			.font_family(theme.mono_font_family.clone())
-			.children(HELP_LINES.iter().map(|line| div().min_h(px(20.)).child(*line))),
+			.children(HELP_LINES.iter().map(|line| div().min_h(rems(1.25)).child(*line))),
 	)
 }
 

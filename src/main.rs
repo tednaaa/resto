@@ -7,6 +7,8 @@ mod http_client;
 mod logger;
 mod request;
 mod response;
+mod settings;
+mod settings_view;
 mod ui;
 mod utils;
 mod vim;

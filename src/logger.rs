@@ -1,7 +1,7 @@
 use tracing_error::ErrorLayer;
 use tracing_subscriber::{self, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
-use crate::utils::data_dir::data_dir;
+use crate::utils::app_dirs::data_dir;
 
 const LOG_FILE: &str = concat!(env!("CARGO_PKG_NAME"), ".log");
 

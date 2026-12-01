@@ -6,6 +6,8 @@ use crate::history::{History, HistoryEntry};
 use crate::http_client::HttpClient;
 use crate::request::HttpRequest;
 use crate::response::HttpResponse;
+use crate::settings::{Settings, Shortcut, ThemePreference};
+use crate::settings_view::{FontPicker, SettingRow};
 use crate::utils::parse_key_values::parse_key_values;
 use crate::vim::Mode;
 use crate::vim_editor::{VimEditor, VimEditorEvent, typed_char};
@@ -72,6 +74,12 @@ impl ResponseTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+	Main,
+	Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingKey {
 	None,
 	Delete,
@@ -106,6 +114,11 @@ pub struct Resto {
 	pub response_tab: ResponseTab,
 	pub help_visible: bool,
 	pub pending_key: PendingKey,
+	pub screen: Screen,
+	pub settings: Settings,
+	pub settings_row: SettingRow,
+	pub font_picker: Option<FontPicker>,
+	pub fonts: Vec<String>,
 	http_client: HttpClient,
 	runtime: tokio::runtime::Handle,
 	_subscriptions: Vec<Subscription>,
@@ -145,6 +158,26 @@ impl Resto {
 
 		subscriptions.push(cx.subscribe_in(&history_filter, window, Self::on_filter_event));
 
+		let app = cx.weak_entity();
+		subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+			let Some(shortcut) = Shortcut::from_keystroke(&event.keystroke) else {
+				return;
+			};
+			cx.stop_propagation();
+			if let Some(app) = app.upgrade() {
+				app.update(cx, |app, cx| app.run_shortcut(shortcut, window, cx));
+			}
+		}));
+
+		subscriptions.push(cx.observe_window_appearance(window, |app, window, cx| {
+			if app.settings.theme == ThemePreference::System {
+				app.settings.apply(window, cx);
+			}
+		}));
+
+		let settings = Settings::load(&Settings::default_path());
+		settings.apply(window, cx);
+
 		let focus_handle = cx.focus_handle();
 		focus_handle.focus(window, cx);
 
@@ -168,6 +201,11 @@ impl Resto {
 			response_tab: ResponseTab::Body,
 			help_visible: false,
 			pending_key: PendingKey::None,
+			screen: Screen::Main,
+			settings,
+			settings_row: SettingRow::Theme,
+			font_picker: None,
+			fonts: Vec::new(),
 			http_client: HttpClient::new(),
 			runtime,
 			_subscriptions: subscriptions,
@@ -219,6 +257,11 @@ impl Resto {
 		let history_focused = self.history_focus_handle.is_focused(window);
 
 		if !history_focused && !self.focus_handle.is_focused(window) {
+			return;
+		}
+
+		if self.screen == Screen::Settings {
+			self.handle_settings_key(keystroke, window, cx);
 			return;
 		}
 
@@ -289,6 +332,27 @@ impl Resto {
 		.detach();
 
 		cx.notify();
+	}
+
+	pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.settings.apply(window, cx);
+		if let Err(error) = self.settings.save(&Settings::default_path()) {
+			self.error_message = Some(format!("Failed to save settings: {error}"));
+		}
+		cx.notify();
+	}
+
+	fn run_shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) {
+		match shortcut {
+			Shortcut::ToggleSettings if self.screen == Screen::Settings => self.close_settings(window, cx),
+			Shortcut::ToggleSettings => self.open_settings(window, cx),
+			Shortcut::ZoomIn => self.settings.zoom_in(),
+			Shortcut::ZoomOut => self.settings.zoom_out(),
+			Shortcut::ZoomReset => self.settings.reset_zoom(),
+		}
+		if shortcut != Shortcut::ToggleSettings {
+			self.apply_settings(window, cx);
+		}
 	}
 
 	fn handle_app_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {

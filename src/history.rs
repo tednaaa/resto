@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::request::HttpRequest;
 use crate::response::HttpResponse;
-use crate::utils::data_dir::data_dir;
+use crate::utils::app_dirs::data_dir;
 
 pub const MAX_ENTRIES: usize = 500;
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;

@@ -7,6 +7,7 @@ use gpui_kit::{
 	ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 
+use crate::settings::Shortcut;
 use crate::vim::{Effect, Key, Mode, View, Vim};
 
 const DEFAULT_PAGE_LINES: usize = 20;
@@ -95,7 +96,7 @@ impl VimEditor {
 	}
 
 	fn intercept(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
-		if !self.is_focused(window, cx) {
+		if !self.is_focused(window, cx) || Shortcut::from_keystroke(&event.keystroke).is_some() {
 			return;
 		}
 
