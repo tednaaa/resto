@@ -1,11 +1,11 @@
 use chrono::Local;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
 	App, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-	Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, relative,
-	rems, transparent_black,
+	Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, deferred, div, prelude::FluentBuilder as _,
+	relative, rems, transparent_black,
 };
 
 use crate::app::{RequestTab, ResponseTab, Resto, Screen};
@@ -22,7 +22,7 @@ const HELP_LINES: &[&str] = &[
 	"  u          - Edit URL (paste a curl command here)",
 	"  e          - Edit focused request headers/body/query",
 	"  r          - Inspect focused response body/headers",
-	"  m / M      - Change HTTP method (forward/backward)",
+	"  m          - Choose HTTP method (Tab, Shift-Tab, Enter)",
 	"  Enter      - Send request",
 	"  Ctrl-c     - Clear history (press twice)",
 	"",
@@ -135,7 +135,7 @@ impl Resto {
 											.w(rems(3.5))
 											.flex_none()
 											.font_weight(FontWeight::BOLD)
-											.text_color(method_color(&entry.request.method, cx))
+											.text_color(method_color(entry.request.method, cx))
 											.child(entry.request.method.as_str().to_string()),
 									)
 									.child(div().flex_1().min_w_0().truncate().child(entry.request.url.clone())),
@@ -174,7 +174,7 @@ impl Resto {
 
 	fn render_url_bar(&self, cx: &Context<Self>) -> impl IntoElement {
 		let theme = cx.theme();
-		let method = &self.current_request.method;
+		let method = self.current_request.method;
 
 		h_flex()
 			.h(rems(2.25))
@@ -182,20 +182,34 @@ impl Resto {
 			.gap_2()
 			.child(
 				div()
-					.id("method")
-					.w(rems(5.25))
+					.w(rems(6.5))
 					.h_full()
-					.flex()
-					.items_center()
-					.justify_center()
-					.rounded_md()
-					.border_1()
-					.border_color(theme.border)
-					.cursor_pointer()
-					.font_weight(FontWeight::BOLD)
-					.text_color(method_color(method, cx))
-					.child(method.as_str().to_string())
-					.on_click(cx.listener(|app, _, _, cx| app.cycle_method(cx))),
+					.flex_none()
+					.relative()
+					.on_mouse_down_out(cx.listener(|app, _, _, cx| {
+						if app.method_picker.is_some() {
+							app.close_method_picker(cx);
+						}
+					}))
+					.child(
+						h_flex()
+							.id("method")
+							.size_full()
+							.px_2()
+							.justify_between()
+							.rounded_md()
+							.border_1()
+							.border_color(if self.method_picker.is_some() { theme.blue } else { theme.border })
+							.cursor_pointer()
+							.font_weight(FontWeight::BOLD)
+							.text_color(method_color(method, cx))
+							.child(method.as_str())
+							.child(Icon::new(IconName::ChevronDown).small().text_color(theme.muted_foreground))
+							.on_click(cx.listener(|app, _, window, cx| app.toggle_method_picker(window, cx))),
+					)
+					.when_some(self.method_picker, |picker, highlighted| {
+						picker.child(deferred(self.render_method_list(highlighted, cx)).with_priority(1))
+					}),
 			)
 			.child(div().flex_1().h_full().child(self.url_editor.clone()))
 			.child(
@@ -204,6 +218,36 @@ impl Resto {
 					.label(if self.loading { "Sending…" } else { "Send" })
 					.on_click(cx.listener(|app, _, window, cx| app.send_request(window, cx))),
 			)
+	}
+
+	fn render_method_list(&self, highlighted: HttpMethod, cx: &Context<Self>) -> impl IntoElement {
+		let theme = cx.theme();
+
+		v_flex()
+			.absolute()
+			.top(rems(2.5))
+			.left_0()
+			.w_full()
+			.p_1()
+			.rounded_md()
+			.border_1()
+			.border_color(theme.border)
+			.bg(theme.popover)
+			.shadow_md()
+			.children(HttpMethod::ALL.into_iter().map(|method| {
+				div()
+					.id(method.as_str())
+					.px_2()
+					.py_0p5()
+					.rounded_sm()
+					.cursor_pointer()
+					.font_weight(FontWeight::BOLD)
+					.text_color(method_color(method, cx))
+					.when(method == highlighted, |item| item.bg(theme.list_active))
+					.hover(|item| item.bg(theme.list_hover))
+					.child(method.as_str())
+					.on_click(cx.listener(move |app, _, _, cx| app.choose_method(method, cx)))
+			}))
 	}
 
 	fn render_request(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -306,7 +350,7 @@ fn render_help(cx: &App) -> impl IntoElement {
 	)
 }
 
-pub fn method_color(method: &HttpMethod, cx: &App) -> Hsla {
+pub fn method_color(method: HttpMethod, cx: &App) -> Hsla {
 	let theme = cx.theme();
 	match method {
 		HttpMethod::Get => theme.green,

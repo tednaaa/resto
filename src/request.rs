@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::utils::format_key_values::format_key_values;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HttpMethod {
 	Get,
 	Post,
@@ -33,7 +33,9 @@ impl std::str::FromStr for HttpMethod {
 }
 
 impl HttpMethod {
-	pub const fn as_str(&self) -> &str {
+	pub const ALL: [Self; 7] = [Self::Get, Self::Post, Self::Put, Self::Patch, Self::Delete, Self::Head, Self::Options];
+
+	pub const fn as_str(self) -> &'static str {
 		match self {
 			Self::Get => "GET",
 			Self::Post => "POST",
@@ -45,7 +47,7 @@ impl HttpMethod {
 		}
 	}
 
-	pub const fn next(&self) -> Self {
+	pub const fn next(self) -> Self {
 		match self {
 			Self::Get => Self::Post,
 			Self::Post => Self::Put,
@@ -57,7 +59,7 @@ impl HttpMethod {
 		}
 	}
 
-	pub const fn previous(&self) -> Self {
+	pub const fn previous(self) -> Self {
 		match self {
 			Self::Get => Self::Options,
 			Self::Post => Self::Get,

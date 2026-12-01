@@ -80,6 +80,7 @@ enum PickerKey {
 impl Resto {
 	pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		self.screen = Screen::Settings;
+		self.method_picker = None;
 		self.help_visible = false;
 		self.focus_handle.focus(window, cx);
 		cx.notify();

@@ -8,7 +8,7 @@ use gpui_kit::{
 use crate::curl::parse_curl;
 use crate::history::{History, HistoryEntry};
 use crate::http_client::HttpClient;
-use crate::request::HttpRequest;
+use crate::request::{HttpMethod, HttpRequest};
 use crate::response::HttpResponse;
 use crate::settings::{Settings, Shortcut, ThemePreference};
 use crate::settings_view::{FontPicker, SettingRow};
@@ -120,6 +120,7 @@ pub struct Resto {
 	pub settings: Settings,
 	pub settings_row: SettingRow,
 	pub font_picker: Option<FontPicker>,
+	pub method_picker: Option<HttpMethod>,
 	pub fonts: Vec<String>,
 	http_client: HttpClient,
 	runtime: tokio::runtime::Handle,
@@ -206,6 +207,7 @@ impl Resto {
 			settings,
 			settings_row: SettingRow::Theme,
 			font_picker: None,
+			method_picker: None,
 			fonts: Vec::new(),
 			http_client: HttpClient::new(),
 			runtime,
@@ -251,6 +253,11 @@ impl Resto {
 			return;
 		}
 
+		if let Some(highlighted) = self.method_picker {
+			self.handle_method_picker_key(keystroke, highlighted, cx);
+			return;
+		}
+
 		if keystroke.modifiers.control && keystroke.key == "c" {
 			self.request_clear_history(window, cx);
 			return;
@@ -282,8 +289,35 @@ impl Resto {
 		cx.notify();
 	}
 
-	pub fn cycle_method(&mut self, cx: &mut Context<Self>) {
-		self.current_request.set_method(self.current_request.method.next());
+	pub fn toggle_method_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.method_picker = match self.method_picker {
+			Some(_) => None,
+			None => Some(self.current_request.method),
+		};
+		self.focus_handle.focus(window, cx);
+		cx.notify();
+	}
+
+	pub fn close_method_picker(&mut self, cx: &mut Context<Self>) {
+		self.method_picker = None;
+		cx.notify();
+	}
+
+	pub fn choose_method(&mut self, method: HttpMethod, cx: &mut Context<Self>) {
+		self.current_request.set_method(method);
+		self.close_method_picker(cx);
+	}
+
+	fn handle_method_picker_key(&mut self, keystroke: &Keystroke, highlighted: HttpMethod, cx: &mut Context<Self>) {
+		let backward = keystroke.modifiers.shift;
+		match (keystroke.key.as_str(), typed_char(keystroke)) {
+			("enter", _) => return self.choose_method(highlighted, cx),
+			("escape", _) => return self.close_method_picker(cx),
+			("tab", _) if backward => self.method_picker = Some(highlighted.previous()),
+			("tab" | "down", _) | (_, Some('j')) => self.method_picker = Some(highlighted.next()),
+			("up", _) | (_, Some('k')) => self.method_picker = Some(highlighted.previous()),
+			_ => return,
+		}
 		cx.notify();
 	}
 
@@ -353,8 +387,7 @@ impl Resto {
 				Some('r') if self.current_entry().is_some_and(|entry| entry.response.is_some()) => {
 					self.response_editor().clone().update(cx, |editor, cx| editor.activate(window, cx));
 				},
-				Some('m') => self.current_request.set_method(self.current_request.method.next()),
-				Some('M') => self.current_request.set_method(self.current_request.method.previous()),
+				Some('m') => self.method_picker = Some(self.current_request.method),
 				Some('?') => self.help_visible = !self.help_visible,
 				_ => return,
 			},

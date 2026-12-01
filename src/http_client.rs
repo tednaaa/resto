@@ -24,7 +24,7 @@ impl HttpClient {
 	pub async fn send_request(&self, request: &HttpRequest) -> anyhow::Result<HttpResponse> {
 		let start_time = Instant::now();
 
-		let method = self.convert_method(&request.method);
+		let method = self.convert_method(request.method);
 		let mut request_builder = self.client.request(method, &request.url);
 
 		for (key, value) in &request.headers {
@@ -53,7 +53,7 @@ impl HttpClient {
 		Ok(HttpResponse::new(request.id.clone(), status_code, status_text, headers, body, response_time))
 	}
 
-	const fn convert_method(&self, method: &HttpMethod) -> Method {
+	const fn convert_method(&self, method: HttpMethod) -> Method {
 		match method {
 			HttpMethod::Get => Method::GET,
 			HttpMethod::Post => Method::POST,
