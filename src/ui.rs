@@ -1,12 +1,14 @@
+use chrono::Local;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-	App, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-	Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, relative,
-	transparent_black,
+	App, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+	Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+	relative, transparent_black,
 };
 
-use crate::app::{RequestTab, ResponseTab, Resto};
+use crate::app::{PendingKey, RequestTab, ResponseTab, Resto};
 use crate::request::HttpMethod;
 use crate::vim::Mode;
 
@@ -23,10 +25,13 @@ const HELP_LINES: &[&str] = &[
 	"  r          - Inspect focused response body/headers",
 	"  m / M      - Change HTTP method (forward/backward)",
 	"  Enter      - Send request",
-	"  Ctrl-c     - Clear history",
+	"  Ctrl-c     - Clear history (press twice)",
 	"",
 	"History:",
 	"  j / k      - Select request",
+	"  Enter      - Restore request and response",
+	"  dd         - Delete request",
+	"  /          - Filter by URL",
 	"",
 	"Editors use vim keys; Esc in NORMAL returns here.",
 	"",
@@ -60,38 +65,80 @@ impl Resto {
 		let hover = theme.list_hover;
 		let focused = self.history_focus_handle.is_focused(window);
 
+		let entries = self.visible_entries();
+		let selected_id = self.current_entry().map(|entry| entry.id.clone());
+
 		v_flex()
 			.id("history")
 			.track_focus(&self.history_focus_handle)
-			.w(px(260.))
+			.w(px(300.))
 			.h_full()
 			.flex_none()
 			.border_r_1()
 			.border_color(if focused { theme.blue } else { theme.border })
 			.bg(theme.sidebar)
-			.child(div().px_3().py_2().text_sm().text_color(muted).child("History"))
+			.child(
+				v_flex()
+					.px_3()
+					.py_2()
+					.gap_2()
+					.child(div().text_sm().text_color(muted).child("History"))
+					.child(Input::new(&self.history_filter).small()),
+			)
 			.child(
 				v_flex()
 					.id("history-entries")
 					.flex_1()
 					.overflow_y_scroll()
-					.when(self.responses.is_empty(), |list| {
+					.when(entries.is_empty(), |list| {
 						list.child(div().px_3().py_2().text_sm().text_color(muted).child("No request history"))
 					})
-					.children(self.responses.iter().enumerate().map(|(index, response)| {
-						h_flex()
+					.children(entries.into_iter().enumerate().map(|(index, entry)| {
+						let id = entry.id.clone();
+						let (status, status_color) = entry.response.as_ref().map_or_else(
+							|| ("ERR".to_string(), theme.red),
+							|response| (response.status_code.to_string(), status_color(response.status_code, cx)),
+						);
+						let duration = entry.response.as_ref().map(|response| format!("{} ms", response.response_time));
+
+						v_flex()
 							.id(("history-entry", index))
 							.px_3()
 							.py_1()
-							.gap_2()
+							.gap_0p5()
 							.text_sm()
 							.cursor_pointer()
-							.when(self.selected_response == Some(index), |row| row.bg(active))
+							.when(selected_id.as_ref() == Some(&entry.id), |row| row.bg(active))
 							.hover(|row| row.bg(hover))
-							.child(div().text_color(status_color(response.status_code, cx)).child(response.status_code.to_string()))
-							.child(div().text_color(muted).child(response.created_at.format("%H:%M:%S").to_string()))
-							.child(div().text_color(muted).child(format!("{}ms", response.response_time)))
-							.on_click(cx.listener(move |app, _, window, cx| app.select_response(index, window, cx)))
+							.child(
+								h_flex()
+									.gap_2()
+									.child(
+										div()
+											.w(px(56.))
+											.flex_none()
+											.font_weight(FontWeight::BOLD)
+											.text_color(method_color(&entry.request.method, cx))
+											.child(entry.request.method.as_str().to_string()),
+									)
+									.child(div().flex_1().min_w_0().truncate().child(entry.request.url.clone())),
+							)
+							.child(
+								h_flex()
+									.gap_2()
+									.text_xs()
+									.text_color(muted)
+									.child(div().text_color(status_color).child(status))
+									.child(entry.created_at.with_timezone(&Local).format("%d.%m %H:%M:%S").to_string())
+									.children(duration),
+							)
+							.on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+								if event.click_count() > 1 {
+									app.restore_entry(&id, window, cx);
+								} else {
+									app.select_entry(&id, window, cx);
+								}
+							}))
 					})),
 			)
 	}
@@ -189,7 +236,11 @@ impl Resto {
 			return summary.child(div().text_color(muted).child("Sending…"));
 		}
 
-		match self.current_response() {
+		let Some(entry) = self.current_entry() else {
+			return summary.child(div().text_color(muted).child("No response yet"));
+		};
+
+		match &entry.response {
 			Some(response) => summary
 				.child(
 					div()
@@ -198,8 +249,9 @@ impl Resto {
 						.child(format!("{} {}", response.status_code, response.status_text)),
 				)
 				.child(div().text_color(muted).child(format!("{} ms", response.response_time)))
-				.child(div().text_color(muted).child(response.formatted_size())),
-			None => summary.child(div().text_color(muted).child("No response yet")),
+				.child(div().text_color(muted).child(response.formatted_size()))
+				.when(entry.body_truncated, |summary| summary.child(div().text_color(muted).child("truncated"))),
+			None => summary.child(div().text_color(cx.theme().red).child(entry.error.clone().unwrap_or_default())),
 		}
 	}
 
@@ -208,6 +260,9 @@ impl Resto {
 		let mode = self.focused_editor_mode(window, cx);
 
 		let (message, color) = match (&self.error_message, mode) {
+			_ if self.pending_key == PendingKey::ClearHistory => {
+				("Press Ctrl-c again to clear history".to_string(), theme.red)
+			},
 			(Some(error), _) => (format!("Error: {error}"), theme.red),
 			(None, Some(Mode::Normal)) => ("Leave editor: Esc".to_string(), theme.yellow),
 			(None, Some(_)) => (String::new(), theme.yellow),

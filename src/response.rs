@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use crate::utils::format_key_values::format_key_values;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HttpResponse {
 	pub id: String,
 	pub request_id: String,

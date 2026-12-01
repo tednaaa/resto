@@ -2,6 +2,7 @@ use gpui_kit::{AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOpt
 
 mod app;
 mod curl;
+mod history;
 mod http_client;
 mod logger;
 mod request;

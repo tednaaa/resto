@@ -1,7 +1,8 @@
-use gpui_kit::component::input::{EditorState, InputEvent};
-use gpui_kit::{AppContext as _, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, Subscription, Window};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState};
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, Subscription, Window};
 
 use crate::curl::parse_curl;
+use crate::history::{History, HistoryEntry};
 use crate::http_client::HttpClient;
 use crate::request::HttpRequest;
 use crate::response::HttpResponse;
@@ -71,6 +72,13 @@ impl ResponseTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingKey {
+	None,
+	Delete,
+	ClearHistory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RequestField {
 	Url,
 	Headers,
@@ -82,8 +90,10 @@ pub struct Resto {
 	pub focus_handle: FocusHandle,
 	pub history_focus_handle: FocusHandle,
 	pub current_request: HttpRequest,
-	pub responses: Vec<HttpResponse>,
-	pub selected_response: Option<usize>,
+	pub history: History,
+	pub selected_entry: Option<String>,
+	pub history_filter: Entity<InputState>,
+	pub filter_text: String,
 	pub url_editor: Entity<VimEditor>,
 	pub headers_editor: Entity<VimEditor>,
 	pub body_editor: Entity<VimEditor>,
@@ -95,6 +105,7 @@ pub struct Resto {
 	pub request_tab: RequestTab,
 	pub response_tab: ResponseTab,
 	pub help_visible: bool,
+	pub pending_key: PendingKey,
 	http_client: HttpClient,
 	runtime: tokio::runtime::Handle,
 	_subscriptions: Vec<Subscription>,
@@ -108,6 +119,7 @@ impl Resto {
 		let query_editor = create_editor(None, true, false, window, cx);
 		let response_body_editor = create_editor(Some("json"), true, true, window, cx);
 		let response_headers_editor = create_editor(None, true, true, window, cx);
+		let history_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter by URL"));
 
 		let mut subscriptions = Vec::new();
 
@@ -131,15 +143,19 @@ impl Resto {
 			subscriptions.push(cx.subscribe_in(editor, window, Self::on_editor_event));
 		}
 
+		subscriptions.push(cx.subscribe_in(&history_filter, window, Self::on_filter_event));
+
 		let focus_handle = cx.focus_handle();
 		focus_handle.focus(window, cx);
 
-		Self {
+		let resto = Self {
 			focus_handle,
 			history_focus_handle: cx.focus_handle(),
 			current_request: HttpRequest::new(),
-			responses: Vec::new(),
-			selected_response: None,
+			history: History::load_default(),
+			selected_entry: None,
+			history_filter,
+			filter_text: String::new(),
 			url_editor,
 			headers_editor,
 			body_editor,
@@ -151,10 +167,13 @@ impl Resto {
 			request_tab: RequestTab::Headers,
 			response_tab: ResponseTab::Body,
 			help_visible: false,
+			pending_key: PendingKey::None,
 			http_client: HttpClient::new(),
 			runtime,
 			_subscriptions: subscriptions,
-		}
+		};
+		resto.show_response(window, cx);
+		resto
 	}
 
 	pub const fn request_editor(&self) -> &Entity<VimEditor> {
@@ -172,11 +191,15 @@ impl Resto {
 		}
 	}
 
-	pub fn current_response(&self) -> Option<&HttpResponse> {
-		self.selected_response.map_or_else(|| self.responses.last(), |index| self.responses.get(index))
+	pub fn visible_entries(&self) -> Vec<&HistoryEntry> {
+		self.history.newest_first(&self.filter_text)
 	}
 
-	pub fn focused_editor_mode(&self, window: &Window, cx: &gpui_kit::App) -> Option<Mode> {
+	pub fn current_entry(&self) -> Option<&HistoryEntry> {
+		self.selected_entry.as_ref().map_or_else(|| self.history.entries().last(), |id| self.history.get(id))
+	}
+
+	pub fn focused_editor_mode(&self, window: &Window, cx: &App) -> Option<Mode> {
 		[
 			&self.url_editor,
 			&self.headers_editor,
@@ -200,20 +223,35 @@ impl Resto {
 		}
 
 		if keystroke.modifiers.control && keystroke.key == "c" {
-			self.clear_history(window, cx);
-		} else if history_focused {
-			self.handle_history_key(keystroke, window, cx);
+			self.request_clear_history(window, cx);
+			return;
+		}
+
+		let pending_key = std::mem::replace(&mut self.pending_key, PendingKey::None);
+		if history_focused {
+			self.handle_history_key(keystroke, pending_key, window, cx);
 		} else {
 			self.handle_app_key(keystroke, window, cx);
 		}
 	}
 
-	pub fn select_response(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-		if index < self.responses.len() {
-			self.selected_response = Some(index);
-			self.show_response(window, cx);
-			cx.notify();
-		}
+	pub fn select_entry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+		self.selected_entry = Some(id.to_string());
+		self.show_response(window, cx);
+		cx.notify();
+	}
+
+	pub fn restore_entry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(entry) = self.history.get(id) else {
+			return;
+		};
+		self.current_request = entry.request.clone();
+		self.error_message.clone_from(&entry.error);
+		self.selected_entry = Some(id.to_string());
+		self.fill_request_editors(window, cx);
+		self.show_response(window, cx);
+		self.focus_handle.focus(window, cx);
+		cx.notify();
 	}
 
 	pub fn cycle_method(&mut self, cx: &mut Context<Self>) {
@@ -238,6 +276,7 @@ impl Resto {
 		self.error_message = None;
 
 		let request = self.current_request.clone();
+		let sent_request = request.clone();
 		let http_client = self.http_client.clone();
 		let task = self.runtime.spawn(async move {
 			http_client.send_request(&request).await.map_err(|error| format!("Request failed: {error}"))
@@ -245,7 +284,7 @@ impl Resto {
 
 		cx.spawn_in(window, async move |app, cx| {
 			let result = task.await.unwrap_or_else(|error| Err(format!("Request failed: {error}")));
-			app.update_in(cx, |app, window, cx| app.receive_response(result, window, cx)).ok();
+			app.update_in(cx, |app, window, cx| app.receive_response(sent_request, result, window, cx)).ok();
 		})
 		.detach();
 
@@ -254,7 +293,7 @@ impl Resto {
 
 	fn handle_app_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
 		match keystroke.key.as_str() {
-			"tab" => self.history_focus_handle.focus(window, cx),
+			"tab" => self.focus_history(window, cx),
 			"enter" => self.send_request(window, cx),
 			"escape" => self.help_visible = false,
 			_ => match typed_char(keystroke) {
@@ -264,7 +303,7 @@ impl Resto {
 				Some('}' | '{') => self.response_tab = self.response_tab.toggle(),
 				Some('u') => self.url_editor.update(cx, |editor, cx| editor.activate(window, cx)),
 				Some('e') => self.request_editor().clone().update(cx, |editor, cx| editor.activate(window, cx)),
-				Some('r') if self.current_response().is_some() => {
+				Some('r') if self.current_entry().is_some_and(|entry| entry.response.is_some()) => {
 					self.response_editor().clone().update(cx, |editor, cx| editor.activate(window, cx));
 				},
 				Some('m') => self.current_request.set_method(self.current_request.method.next()),
@@ -276,27 +315,99 @@ impl Resto {
 		cx.notify();
 	}
 
-	fn handle_history_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+	fn handle_history_key(
+		&mut self,
+		keystroke: &Keystroke,
+		pending_key: PendingKey,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
 		match (keystroke.key.as_str(), typed_char(keystroke)) {
 			("tab" | "escape", _) => self.focus_handle.focus(window, cx),
+			("enter", _) => {
+				if let Some(id) = self.current_entry().map(|entry| entry.id.clone()) {
+					self.restore_entry(&id, window, cx);
+				}
+			},
 			("down", _) | (_, Some('j')) => self.move_selection(1, window, cx),
 			("up", _) | (_, Some('k')) => self.move_selection(-1, window, cx),
+			(_, Some('d')) if pending_key == PendingKey::Delete => self.delete_selected_entry(window, cx),
+			(_, Some('d')) => self.pending_key = PendingKey::Delete,
+			(_, Some('/')) => self.history_filter.update(cx, |filter, cx| filter.focus(window, cx)),
 			(_, Some('q')) => cx.quit(),
 			_ => return,
 		}
 		cx.notify();
 	}
 
+	fn focus_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.history_focus_handle.focus(window, cx);
+		if self.selected_entry.is_none() {
+			self.selected_entry = self.visible_entries().first().map(|entry| entry.id.clone());
+		}
+	}
+
 	fn move_selection(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-		let Some(last) = self.responses.len().checked_sub(1) else {
+		let ids: Vec<String> = self.visible_entries().iter().map(|entry| entry.id.clone()).collect();
+		let Some(last) = ids.len().checked_sub(1) else {
 			return;
 		};
-		let index = match self.selected_response {
-			Some(selected) => selected.saturating_add_signed(step).min(last),
-			None if step > 0 => 0,
-			None => last,
+		let current = self.selected_entry.as_ref().and_then(|selected| ids.iter().position(|id| id == selected));
+		let index = current.map_or(0, |index| index.saturating_add_signed(step).min(last));
+		self.select_entry(&ids[index], window, cx);
+	}
+
+	fn delete_selected_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(id) = self.selected_entry.clone() else {
+			return;
 		};
-		self.select_response(index, window, cx);
+		let ids: Vec<String> = self.visible_entries().iter().map(|entry| entry.id.clone()).collect();
+		let position = ids.iter().position(|entry_id| *entry_id == id);
+
+		if let Err(error) = self.history.remove(&id) {
+			self.error_message = Some(format!("Failed to save history: {error}"));
+		}
+
+		let remaining: Vec<&String> = ids.iter().filter(|entry_id| **entry_id != id).collect();
+		self.selected_entry = position
+			.and_then(|position| remaining.get(position.min(remaining.len().saturating_sub(1))))
+			.map(|id| (*id).clone());
+		self.show_response(window, cx);
+	}
+
+	fn request_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.pending_key != PendingKey::ClearHistory {
+			self.pending_key = PendingKey::ClearHistory;
+			cx.notify();
+			return;
+		}
+
+		self.pending_key = PendingKey::None;
+		if let Err(error) = self.history.clear() {
+			self.error_message = Some(format!("Failed to save history: {error}"));
+		}
+		self.selected_entry = None;
+		self.show_response(window, cx);
+		cx.notify();
+	}
+
+	fn on_filter_event(
+		&mut self,
+		filter: &Entity<InputState>,
+		event: &InputEvent,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		match event {
+			InputEvent::Change => {
+				self.filter_text = filter.read(cx).value().to_string();
+				self.selected_entry = self.visible_entries().first().map(|entry| entry.id.clone());
+				self.show_response(window, cx);
+			},
+			InputEvent::PressEnter { .. } => self.history_focus_handle.focus(window, cx),
+			InputEvent::Focus | InputEvent::Blur => {},
+		}
+		cx.notify();
 	}
 
 	fn on_editor_event(
@@ -368,34 +479,33 @@ impl Resto {
 		}
 	}
 
-	fn receive_response(&mut self, result: RequestResult, window: &mut Window, cx: &mut Context<Self>) {
+	fn receive_response(
+		&mut self,
+		request: HttpRequest,
+		result: RequestResult,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
 		self.loading = false;
-		match result {
-			Ok(response) => {
-				self.responses.push(response);
-				self.selected_response = Some(self.responses.len() - 1);
-				self.error_message = None;
-				self.show_response(window, cx);
-			},
-			Err(error) => self.error_message = Some(error),
+		self.error_message = result.as_ref().err().cloned();
+
+		if let Err(error) = self.history.push(HistoryEntry::new(request, result)) {
+			self.error_message = Some(format!("Failed to save history: {error}"));
 		}
+
+		self.selected_entry = None;
+		self.show_response(window, cx);
 		cx.notify();
 	}
 
 	fn show_response(&self, window: &mut Window, cx: &mut Context<Self>) {
-		let (body, language, headers) = self.current_response().map_or_else(
+		let response = self.current_entry().and_then(|entry| entry.response.as_ref());
+		let (body, language, headers) = response.map_or_else(
 			|| (String::new(), "text", String::new()),
 			|response| (response_body(response), response_language(response), response.formatted_headers()),
 		);
 		self.response_body_editor.update(cx, |editor, cx| editor.set_text(&body, Some(language), window, cx));
 		self.response_headers_editor.update(cx, |editor, cx| editor.set_text(&headers, None, window, cx));
-	}
-
-	fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		self.responses.clear();
-		self.selected_response = None;
-		self.show_response(window, cx);
-		cx.notify();
 	}
 }
 

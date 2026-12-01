@@ -71,6 +71,7 @@ impl HttpMethod {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HttpRequest {
 	pub id: String,
 	pub method: HttpMethod,
