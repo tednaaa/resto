@@ -1,17 +1,13 @@
-use std::path::PathBuf;
-
 use tracing_error::ErrorLayer;
 use tracing_subscriber::{self, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
+use crate::utils::data_dir::data_dir;
+
 const LOG_FILE: &str = concat!(env!("CARGO_PKG_NAME"), ".log");
 
-pub fn get_data_dir() -> PathBuf {
-	PathBuf::from(".").join(".data")
-}
-
 pub fn initialize_logging() -> anyhow::Result<()> {
-	let directory = get_data_dir();
-	std::fs::create_dir_all(directory.clone())?;
+	let directory = data_dir();
+	std::fs::create_dir_all(&directory)?;
 	let log_path = directory.join(LOG_FILE);
 	let log_file = std::fs::File::create(log_path)?;
 

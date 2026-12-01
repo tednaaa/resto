@@ -1,8 +1,5 @@
 /target
 
-# for logs
-/.data
-
 # Devenv
 .devenv*
 devenv.local.nix

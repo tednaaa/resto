@@ -3,11 +3,11 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::request::HttpRequest;
 use crate::response::HttpResponse;
+use crate::utils::data_dir::data_dir;
 
 pub const MAX_ENTRIES: usize = 500;
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -65,11 +65,7 @@ pub struct History {
 
 impl History {
 	pub fn load_default() -> Self {
-		let path = ProjectDirs::from("", "", env!("CARGO_PKG_NAME")).map_or_else(
-			|| PathBuf::from(".").join(".data").join("history.jsonl"),
-			|directories| directories.data_dir().join("history.jsonl"),
-		);
-		Self::load(path, MAX_ENTRIES)
+		Self::load(data_dir().join("history.jsonl"), MAX_ENTRIES)
 	}
 
 	pub fn load(path: PathBuf, max_entries: usize) -> Self {
