@@ -106,8 +106,19 @@ pub struct Vim {
 	anchor: usize,
 	preferred_column: Option<usize>,
 	pending_g: bool,
+	pending_object: Option<ObjectScope>,
+	count: Option<usize>,
+	operator_count: Option<usize>,
 	register: Register,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObjectScope {
+	Inner,
+	Around,
+}
+
+const MAX_COUNT: usize = 9999;
 
 impl Default for Vim {
 	fn default() -> Self {
@@ -123,6 +134,9 @@ impl Vim {
 			anchor: 0,
 			preferred_column: None,
 			pending_g: false,
+			pending_object: None,
+			count: None,
+			operator_count: None,
 			register: Register { text: String::new(), linewise: false },
 		}
 	}
@@ -138,7 +152,7 @@ impl Vim {
 	pub fn sync_cursor(&mut self, text: &str, position: usize) {
 		self.cursor = position.min(text.len());
 		self.preferred_column = None;
-		self.pending_g = false;
+		self.clear_pending();
 		if self.mode != Mode::Insert {
 			self.mode = Mode::Normal;
 			self.cursor = clamp_normal(text, self.cursor);
@@ -147,10 +161,29 @@ impl Vim {
 
 	pub fn set_mode(&mut self, text: &str, mode: Mode) {
 		self.mode = mode;
-		self.pending_g = false;
+		self.clear_pending();
 		if mode == Mode::Normal {
 			self.cursor = clamp_normal(text, self.cursor);
 		}
+	}
+
+	const fn clear_pending(&mut self) {
+		self.pending_g = false;
+		self.pending_object = None;
+		self.count = None;
+		self.operator_count = None;
+	}
+
+	fn accumulate_count(&mut self, character: char) -> bool {
+		let Some(digit) = character.to_digit(10) else {
+			return false;
+		};
+		if digit == 0 && self.count.is_none() {
+			return false;
+		}
+		let digit = usize::try_from(digit).unwrap_or_default();
+		self.count = Some(self.count.unwrap_or(0).saturating_mul(10).saturating_add(digit).min(MAX_COUNT));
+		true
 	}
 
 	pub fn selection(&self, text: &str) -> Range<usize> {
@@ -196,14 +229,26 @@ impl Vim {
 			Key::Ctrl(_) | Key::Other => return Vec::new(),
 		};
 
-		if let Some(motion) = self.motion(character, text, false) {
+		if self.accumulate_count(character) {
+			return Vec::new();
+		}
+		let count = self.count.take();
+
+		if let Some(motion) = self.motion(character, text, false, count) {
 			self.cursor = clamp_normal(text, motion.target);
+			return Vec::new();
+		}
+
+		if self.pending_g {
+			self.count = count;
 			return Vec::new();
 		}
 
 		if view.readonly && is_editing_command(character) {
 			return Vec::new();
 		}
+
+		let repeat = count.unwrap_or(1);
 
 		match character {
 			'i' => self.enter_insert(self.cursor),
@@ -221,7 +266,8 @@ impl Vim {
 				return vec![edit(start..start, "\n")];
 			},
 			'x' => {
-				let region = Region { range: self.cursor..block_end(text, self.cursor), linewise: false };
+				let end = (0..repeat).fold(self.cursor, |position, _| block_end(text, position));
+				let region = Region { range: self.cursor..end, linewise: false };
 				return self.apply_operator(Operator::Delete, region, text);
 			},
 			'D' => {
@@ -232,7 +278,7 @@ impl Vim {
 				let region = Region { range: self.cursor..line_end(text, self.cursor), linewise: false };
 				return self.apply_operator(Operator::Change, region, text);
 			},
-			'p' => return self.paste(text, view),
+			'p' => return self.paste(text, view, repeat),
 			'u' => return vec![Effect::Undo],
 			'v' => self.enter_visual(Mode::Visual),
 			'V' => self.enter_visual(Mode::VisualLine),
@@ -241,6 +287,7 @@ impl Vim {
 					&& (operator == Operator::Yank || !view.readonly)
 				{
 					self.mode = Mode::Operator(operator);
+					self.operator_count = count;
 				}
 			},
 		}
@@ -262,12 +309,31 @@ impl Vim {
 			Key::Ctrl(_) | Key::Enter | Key::Other => return Vec::new(),
 		};
 
-		if let Some(motion) = self.motion(character, text, false) {
+		if let Some(scope) = self.pending_object.take() {
+			if let Some(region) = text_object(text, self.cursor, scope, character) {
+				self.select_region(text, &region);
+			}
+			return Vec::new();
+		}
+
+		if self.accumulate_count(character) {
+			return Vec::new();
+		}
+		let count = self.count.take();
+
+		if let Some(motion) = self.motion(character, text, false, count) {
 			self.cursor = clamp_normal(text, motion.target);
 			return Vec::new();
 		}
 
+		if self.pending_g {
+			self.count = count;
+			return Vec::new();
+		}
+
 		match character {
+			'i' => self.pending_object = Some(ObjectScope::Inner),
+			'a' => self.pending_object = Some(ObjectScope::Around),
 			'v' if self.mode == Mode::Visual => self.set_mode(text, Mode::Normal),
 			'V' if self.mode == Mode::VisualLine => self.set_mode(text, Mode::Normal),
 			'v' => self.mode = Mode::Visual,
@@ -291,17 +357,48 @@ impl Vim {
 			return Vec::new();
 		};
 
+		if let Some(scope) = self.pending_object.take() {
+			if let Some(region) = text_object(text, self.cursor, scope, character) {
+				return self.apply_operator(operator, region, text);
+			}
+			self.set_mode(text, Mode::Normal);
+			return Vec::new();
+		}
+
+		if self.accumulate_count(character) {
+			return Vec::new();
+		}
+
+		let count = match (self.operator_count, self.count.take()) {
+			(None, None) => None,
+			(operator_count, motion_count) => Some(operator_count.unwrap_or(1).saturating_mul(motion_count.unwrap_or(1))),
+		};
+
 		if character == operator.as_char() {
-			let range = line_start(text, self.cursor)..line_end(text, self.cursor);
+			let last_line = (1..count.unwrap_or(1)).fold(self.cursor, |position, _| {
+				let end = line_end(text, position);
+				if end < text.len() { end + 1 } else { position }
+			});
+			let range = line_start(text, self.cursor)..line_end(text, last_line);
 			return self.apply_operator(operator, Region { range, linewise: true }, text);
+		}
+
+		if matches!(character, 'i' | 'a') {
+			self.pending_object = Some(if character == 'i' { ObjectScope::Inner } else { ObjectScope::Around });
+			self.count = count;
+			self.operator_count = None;
+			return Vec::new();
 		}
 
 		let starts_on_word = text[self.cursor..].chars().next().is_some_and(|character| !character.is_whitespace());
 		let motion_character =
 			if operator == Operator::Change && character == 'w' && starts_on_word { 'e' } else { character };
 
-		let Some(motion) = self.motion(motion_character, text, true) else {
-			if !self.pending_g {
+		let Some(motion) = self.motion(motion_character, text, true, count) else {
+			if self.pending_g {
+				self.count = count;
+				self.operator_count = None;
+			} else {
 				self.set_mode(text, Mode::Normal);
 			}
 			return Vec::new();
@@ -330,37 +427,34 @@ impl Vim {
 		Some(Vec::new())
 	}
 
-	fn motion(&mut self, character: char, text: &str, operator: bool) -> Option<Motion> {
+	fn motion(&mut self, character: char, text: &str, operator: bool, count: Option<usize>) -> Option<Motion> {
 		let pending_g = std::mem::take(&mut self.pending_g);
 		let cursor = self.cursor;
+		let repeat = count.unwrap_or(1);
+		let lines = isize::try_from(repeat).unwrap_or(isize::MAX);
+		let advance = |position| step(character, text, position, operator);
 
 		let (target, kind) = match character {
-			'j' => (self.vertical(text, 1, operator)?, MotionKind::Linewise),
-			'k' => (self.vertical(text, -1, operator)?, MotionKind::Linewise),
-			'h' => {
-				let target = if cursor > line_start(text, cursor) { previous_char(text, cursor) } else { cursor };
-				(target, MotionKind::Exclusive)
-			},
-			'l' => {
-				let next = next_char(text, cursor).min(line_end(text, cursor));
-				let target = if operator || next < line_end(text, cursor) { next } else { cursor };
-				(target, MotionKind::Exclusive)
+			'j' => (self.vertical(text, lines, operator)?, MotionKind::Linewise),
+			'k' => (self.vertical(text, -lines, operator)?, MotionKind::Linewise),
+			'h' | 'l' | 'e' | 'b' => {
+				let kind = if character == 'e' { MotionKind::Inclusive } else { MotionKind::Exclusive };
+				((0..repeat).fold(cursor, |position, _| advance(position)), kind)
 			},
 			'w' => {
-				let target = next_word_start(text, cursor);
-				let end = line_end(text, cursor);
-				let target = if operator && target > end && cursor < end { end } else { target };
-				(target, MotionKind::Exclusive)
+				let before_last = (1..repeat).fold(cursor, |position, _| next_word_start(text, position));
+				(advance(before_last), MotionKind::Exclusive)
 			},
-			'e' => (word_end(text, cursor), MotionKind::Inclusive),
-			'b' => (previous_word_start(text, cursor), MotionKind::Exclusive),
 			'0' => (line_start(text, cursor), MotionKind::Exclusive),
 			'$' => {
 				let target = if operator { line_end(text, cursor) } else { last_char(text, cursor) };
 				(target, MotionKind::Exclusive)
 			},
-			'G' => (first_non_blank(text, text.len()), MotionKind::Linewise),
-			'g' if pending_g => (first_non_blank(text, 0), MotionKind::Linewise),
+			'G' => {
+				let line = count.map_or_else(|| line_start(text, text.len()), |number| nth_line_start(text, number));
+				(first_non_blank(text, line), MotionKind::Linewise)
+			},
+			'g' if pending_g => (first_non_blank(text, nth_line_start(text, repeat)), MotionKind::Linewise),
 			'g' => {
 				self.pending_g = true;
 				return None;
@@ -471,12 +565,13 @@ impl Vim {
 		}
 	}
 
-	fn paste(&mut self, text: &str, view: &View) -> Vec<Effect> {
-		let register = if self.register.text.is_empty() {
+	fn paste(&mut self, text: &str, view: &View, repeat: usize) -> Vec<Effect> {
+		let mut register = if self.register.text.is_empty() {
 			Register { text: view.clipboard.clone().unwrap_or_default(), linewise: false }
 		} else {
 			self.register.clone()
 		};
+		register.text = register.text.repeat(repeat);
 
 		if register.text.is_empty() {
 			return Vec::new();
@@ -503,9 +598,174 @@ impl Vim {
 		self.preferred_column = None;
 	}
 
+	fn select_region(&mut self, text: &str, region: &Region) {
+		if region.range.is_empty() {
+			return;
+		}
+		self.anchor = region.range.start;
+		if region.linewise {
+			self.mode = Mode::VisualLine;
+			self.cursor = clamp_normal(text, region.range.end);
+		} else {
+			self.mode = Mode::Visual;
+			self.cursor = previous_char(text, region.range.end);
+		}
+	}
+
 	const fn enter_visual(&mut self, mode: Mode) {
 		self.anchor = self.cursor;
 		self.mode = mode;
+	}
+}
+
+fn step(character: char, text: &str, position: usize, operator: bool) -> usize {
+	match character {
+		'h' if position > line_start(text, position) => previous_char(text, position),
+		'l' => {
+			let end = line_end(text, position);
+			let next = next_char(text, position).min(end);
+			if operator || next < end { next } else { position }
+		},
+		'w' => {
+			let target = next_word_start(text, position);
+			let end = line_end(text, position);
+			if operator && target > end && position < end { end } else { target }
+		},
+		'e' => word_end(text, position),
+		'b' => previous_word_start(text, position),
+		_ => position,
+	}
+}
+
+fn nth_line_start(text: &str, number: usize) -> usize {
+	(1..number.max(1)).fold(0, |start, _| {
+		let end = line_end(text, start);
+		if end < text.len() { end + 1 } else { start }
+	})
+}
+
+fn text_object(text: &str, position: usize, scope: ObjectScope, character: char) -> Option<Region> {
+	let around = scope == ObjectScope::Around;
+	match character {
+		'w' => word_object(text, position, around),
+		'"' | '\'' | '`' => quote_object(text, position, character, around),
+		'{' | '}' | 'B' => bracket_object(text, position, ('{', '}'), around),
+		'[' | ']' => bracket_object(text, position, ('[', ']'), around),
+		'(' | ')' | 'b' => bracket_object(text, position, ('(', ')'), around),
+		'<' | '>' => bracket_object(text, position, ('<', '>'), around),
+		_ => None,
+	}
+}
+
+fn word_object(text: &str, position: usize, around: bool) -> Option<Region> {
+	let line_end = line_end(text, position);
+	if position >= line_end {
+		return None;
+	}
+
+	let line_start = line_start(text, position);
+	let class = CharClass::of(text[position..].chars().next()?);
+	let same_class = |character: char| CharClass::of(character) == class;
+	let is_blank = |character: char| character == ' ' || character == '\t';
+
+	let mut start = position;
+	while start > line_start && text[..start].chars().next_back().is_some_and(same_class) {
+		start = previous_char(text, start);
+	}
+	let mut end = position;
+	while end < line_end && text[end..].chars().next().is_some_and(same_class) {
+		end = next_char(text, end);
+	}
+
+	if around && class != CharClass::Whitespace {
+		let trailing: usize =
+			text[end..line_end].chars().take_while(|character| is_blank(*character)).map(char::len_utf8).sum();
+		if trailing > 0 {
+			end += trailing;
+		} else {
+			let leading: usize =
+				text[line_start..start].chars().rev().take_while(|character| is_blank(*character)).map(char::len_utf8).sum();
+			start -= leading;
+		}
+	}
+
+	Some(Region { range: start..end, linewise: false })
+}
+
+fn quote_object(text: &str, position: usize, quote: char, around: bool) -> Option<Region> {
+	let start = line_start(text, position);
+	let end = line_end(text, position);
+	let line = &text[start..end];
+
+	let quotes: Vec<usize> = line
+		.char_indices()
+		.filter(|(index, character)| {
+			let backslashes = line[..*index].chars().rev().take_while(|character| *character == '\\').count();
+			*character == quote && backslashes % 2 == 0
+		})
+		.map(|(index, _)| start + index)
+		.collect();
+
+	let (pairs, _) = quotes.as_chunks::<2>();
+	let [open, close] = pairs
+		.iter()
+		.find(|[open, close]| *open <= position && position <= *close)
+		.or_else(|| pairs.iter().find(|[open, _]| *open > position))
+		.copied()?;
+
+	let range = if around { open..close + quote.len_utf8() } else { open + quote.len_utf8()..close };
+	Some(Region { range, linewise: false })
+}
+
+fn bracket_object(text: &str, position: usize, (open, close): (char, char), around: bool) -> Option<Region> {
+	let open_position = if text[position..].starts_with(open) {
+		position
+	} else {
+		let mut depth = 0_usize;
+		let mut found = None;
+		for (index, character) in text[..position].char_indices().rev() {
+			if character == close {
+				depth += 1;
+			} else if character == open {
+				if depth == 0 {
+					found = Some(index);
+					break;
+				}
+				depth -= 1;
+			}
+		}
+		found?
+	};
+
+	let mut depth = 0_usize;
+	let mut close_position = None;
+	for (index, character) in text[open_position + open.len_utf8()..].char_indices() {
+		if character == open {
+			depth += 1;
+		} else if character == close {
+			if depth == 0 {
+				close_position = Some(open_position + open.len_utf8() + index);
+				break;
+			}
+			depth -= 1;
+		}
+	}
+	let close_position = close_position?;
+
+	if around {
+		return Some(Region { range: open_position..close_position + close.len_utf8(), linewise: false });
+	}
+
+	let inner_start = open_position + open.len_utf8();
+	let close_line_start = line_start(text, close_position);
+	let multiline = text[inner_start..].starts_with('\n')
+		&& close_line_start > inner_start + 1
+		&& text[close_line_start..close_position].trim().is_empty();
+
+	if multiline {
+		Some(Region { range: inner_start + 1..close_line_start - 1, linewise: true })
+	} else {
+		Some(Region { range: inner_start..close_position, linewise: false })
 	}
 }
 
@@ -887,5 +1147,54 @@ mod tests {
 		assert_eq!(session.vim.mode(), Mode::Normal);
 		session.keys("yy");
 		assert_eq!(session.copied, vec!["ab\n".to_string()]);
+	}
+
+	#[test]
+	fn count_on_j_stops_at_last_line() {
+		assert_eq!(Session::new("|a\nb\nc").keys("3j").state(), "a\nb\n|c");
+	}
+
+	#[test]
+	fn count_on_dd_deletes_several_lines() {
+		assert_eq!(Session::new("|a\nb\nc").keys("2dd").state(), "|c");
+	}
+
+	#[test]
+	fn count_on_motion_after_operator_repeats_motion() {
+		assert_eq!(Session::new("|a b c").keys("d2w").state(), "|c");
+	}
+
+	#[test]
+	fn count_on_gg_goes_to_line_number() {
+		assert_eq!(Session::new("|a\nb\nc").keys("2gg").state(), "a\n|b\nc");
+	}
+
+	#[test]
+	fn diw_deletes_word_under_cursor() {
+		assert_eq!(Session::new("foo b|ar baz").keys("diw").state(), "foo | baz");
+	}
+
+	#[test]
+	fn ci_quote_skips_escaped_quote() {
+		let mut session = Session::new(r#"{"key": "va|l\"ue"}"#);
+		assert_eq!(session.keys("ci\"").type_text("x").state(), r#"{"key": "x|"}"#);
+	}
+
+	#[test]
+	fn di_brace_clears_inner_lines_of_nested_object() {
+		let mut session = Session::new("{\n  \"a\": {\n    \"|b\": 1\n  },\n  \"c\": 2\n}");
+		assert_eq!(session.keys("di{").state(), "{\n  \"a\": {\n  |},\n  \"c\": 2\n}");
+	}
+
+	#[test]
+	fn da_bracket_on_single_line_deletes_brackets() {
+		assert_eq!(Session::new("[1, [2, |3]]").keys("da[").state(), "[1, |]");
+	}
+
+	#[test]
+	fn vi_brace_selects_inner_text() {
+		let mut session = Session::new("{a|b}");
+		session.keys("vi{y");
+		assert_eq!(session.copied, vec!["ab".to_string()]);
 	}
 }
