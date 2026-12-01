@@ -1,5 +1,9 @@
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState};
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, Subscription, Window};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{
+	App, AppContext as _, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, SharedString, Subscription, Window,
+};
 
 use crate::curl::parse_curl;
 use crate::history::{History, HistoryEntry};
@@ -9,7 +13,6 @@ use crate::response::HttpResponse;
 use crate::settings::{Settings, Shortcut, ThemePreference};
 use crate::settings_view::{FontPicker, SettingRow};
 use crate::utils::parse_key_values::parse_key_values;
-use crate::vim::Mode;
 use crate::vim_editor::{VimEditor, VimEditorEvent, typed_char};
 
 pub type RequestResult = Result<HttpResponse, String>;
@@ -109,7 +112,6 @@ pub struct Resto {
 	pub response_body_editor: Entity<VimEditor>,
 	pub response_headers_editor: Entity<VimEditor>,
 	pub loading: bool,
-	pub error_message: Option<String>,
 	pub request_tab: RequestTab,
 	pub response_tab: ResponseTab,
 	pub help_visible: bool,
@@ -196,7 +198,6 @@ impl Resto {
 			response_body_editor,
 			response_headers_editor,
 			loading: false,
-			error_message: None,
 			request_tab: RequestTab::Headers,
 			response_tab: ResponseTab::Body,
 			help_visible: false,
@@ -237,21 +238,6 @@ impl Resto {
 		self.selected_entry.as_ref().map_or_else(|| self.history.entries().last(), |id| self.history.get(id))
 	}
 
-	pub fn focused_editor_mode(&self, window: &Window, cx: &App) -> Option<Mode> {
-		[
-			&self.url_editor,
-			&self.headers_editor,
-			&self.body_editor,
-			&self.query_editor,
-			&self.response_body_editor,
-			&self.response_headers_editor,
-		]
-		.into_iter()
-		.map(|editor| editor.read(cx))
-		.find(|editor| editor.is_focused(window, cx))
-		.map(VimEditor::mode)
-	}
-
 	pub fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
 		let keystroke = &event.keystroke;
 		let history_focused = self.history_focus_handle.is_focused(window);
@@ -289,7 +275,6 @@ impl Resto {
 			return;
 		};
 		self.current_request = entry.request.clone();
-		self.error_message.clone_from(&entry.error);
 		self.selected_entry = Some(id.to_string());
 		self.fill_request_editors(window, cx);
 		self.show_response(window, cx);
@@ -310,13 +295,11 @@ impl Resto {
 		self.commit_url(window, cx);
 
 		if !self.current_request.is_valid() {
-			self.error_message = Some("URL cannot be empty".to_string());
-			cx.notify();
+			show_error("URL cannot be empty", window, cx);
 			return;
 		}
 
 		self.loading = true;
-		self.error_message = None;
 
 		let request = self.current_request.clone();
 		let sent_request = request.clone();
@@ -334,10 +317,10 @@ impl Resto {
 		cx.notify();
 	}
 
-	pub fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+	pub fn apply_settings(&self, window: &mut Window, cx: &mut Context<Self>) {
 		self.settings.apply(window, cx);
 		if let Err(error) = self.settings.save(&Settings::default_path()) {
-			self.error_message = Some(format!("Failed to save settings: {error}"));
+			show_error(format!("Failed to save settings: {error}"), window, cx);
 		}
 		cx.notify();
 	}
@@ -429,7 +412,7 @@ impl Resto {
 		let position = ids.iter().position(|entry_id| *entry_id == id);
 
 		if let Err(error) = self.history.remove(&id) {
-			self.error_message = Some(format!("Failed to save history: {error}"));
+			show_error(format!("Failed to save history: {error}"), window, cx);
 		}
 
 		let remaining: Vec<&String> = ids.iter().filter(|entry_id| **entry_id != id).collect();
@@ -442,13 +425,15 @@ impl Resto {
 	fn request_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		if self.pending_key != PendingKey::ClearHistory {
 			self.pending_key = PendingKey::ClearHistory;
-			cx.notify();
+			window
+				.push_notification(Notification::warning("Press Ctrl-c again to clear history").id::<ClearHistoryNotice>(), cx);
 			return;
 		}
 
 		self.pending_key = PendingKey::None;
+		window.remove_notification::<ClearHistoryNotice>(cx);
 		if let Err(error) = self.history.clear() {
-			self.error_message = Some(format!("Failed to save history: {error}"));
+			show_error(format!("Failed to save history: {error}"), window, cx);
 		}
 		self.selected_entry = None;
 		self.show_response(window, cx);
@@ -511,7 +496,7 @@ impl Resto {
 					self.current_request = request;
 					self.fill_request_editors(window, cx);
 				},
-				Err(error) => self.error_message = Some(error.to_string()),
+				Err(error) => show_error(error.to_string(), window, cx),
 			}
 		} else if !text.is_empty() {
 			self.current_request.set_url(text);
@@ -551,10 +536,9 @@ impl Resto {
 		cx: &mut Context<Self>,
 	) {
 		self.loading = false;
-		self.error_message = result.as_ref().err().cloned();
 
 		if let Err(error) = self.history.push(HistoryEntry::new(request, result)) {
-			self.error_message = Some(format!("Failed to save history: {error}"));
+			show_error(format!("Failed to save history: {error}"), window, cx);
 		}
 
 		self.selected_entry = None;
@@ -571,6 +555,12 @@ impl Resto {
 		self.response_body_editor.update(cx, |editor, cx| editor.set_text(&body, Some(language), window, cx));
 		self.response_headers_editor.update(cx, |editor, cx| editor.set_text(&headers, None, window, cx));
 	}
+}
+
+struct ClearHistoryNotice;
+
+fn show_error(message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+	window.push_notification(Notification::error(message), cx);
 }
 
 fn create_editor(

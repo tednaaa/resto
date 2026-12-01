@@ -3,8 +3,8 @@ use std::ops::Range;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Redo, Undo};
 use gpui_kit::{
-	App, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Hsla, IntoElement, Keystroke, KeystrokeEvent,
-	ParentElement as _, Render, Styled as _, Subscription, Window, div,
+	App, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight, Hsla, IntoElement, Keystroke,
+	KeystrokeEvent, ParentElement as _, Render, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::settings::Shortcut;
@@ -57,10 +57,6 @@ impl VimEditor {
 
 	pub const fn state(&self) -> &Entity<EditorState> {
 		&self.state
-	}
-
-	pub const fn mode(&self) -> Mode {
-		self.vim.mode()
 	}
 
 	pub fn text(&self, cx: &App) -> String {
@@ -177,15 +173,32 @@ impl VimEditor {
 
 impl Render for VimEditor {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-		let border_color = if self.is_focused(window, cx) { mode_color(self.vim.mode(), cx) } else { cx.theme().border };
+		let theme = cx.theme();
+		let mode = self.is_focused(window, cx).then(|| self.vim.mode());
 
 		div()
 			.size_full()
+			.relative()
 			.border_1()
 			.rounded_md()
 			.overflow_hidden()
-			.border_color(border_color)
+			.border_color(theme.border)
 			.child(Editor::new(&self.state).bordered(false).readonly(self.readonly).h_full())
+			.when_some(mode, |editor, mode| {
+				editor.child(
+					div()
+						.absolute()
+						.top_1()
+						.right_3()
+						.px_1p5()
+						.rounded_sm()
+						.bg(theme.secondary)
+						.text_xs()
+						.font_weight(FontWeight::BOLD)
+						.text_color(mode_color(mode, cx))
+						.child(mode.to_string()),
+				)
+			})
 	}
 }
 

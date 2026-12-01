@@ -1,16 +1,15 @@
 use chrono::Local;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
 	App, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
 	Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, relative,
 	rems, transparent_black,
 };
 
-use crate::app::{PendingKey, RequestTab, ResponseTab, Resto, Screen};
+use crate::app::{RequestTab, ResponseTab, Resto, Screen};
 use crate::request::HttpMethod;
-use crate::vim::Mode;
 
 const HELP_LINES: &[&str] = &[
 	"Navigation:",
@@ -61,7 +60,6 @@ impl Render for Resto {
 					.child(h_flex().flex_1().min_h_0().child(self.render_history(window, cx)).child(self.render_workspace(cx))),
 				Screen::Settings => root.child(self.render_settings(cx)),
 			})
-			.child(self.render_status_bar(window, cx))
 			.when(self.help_visible, |root| root.child(render_help(cx)))
 			.children(self.render_font_picker(cx))
 	}
@@ -92,7 +90,16 @@ impl Resto {
 					.px_3()
 					.py_2()
 					.gap_2()
-					.child(div().text_sm().text_color(muted).child("History"))
+					.child(
+						h_flex().justify_between().child(div().text_sm().text_color(muted).child("History")).child(
+							Button::new("open-settings")
+								.ghost()
+								.xsmall()
+								.icon(IconName::Settings)
+								.tooltip("Settings (Ctrl-,)")
+								.on_click(cx.listener(|app, _, window, cx| app.open_settings(window, cx))),
+						),
+					)
 					.child(Input::new(&self.history_filter).small()),
 			)
 			.child(
@@ -263,43 +270,6 @@ impl Resto {
 				.when(entry.body_truncated, |summary| summary.child(div().text_color(muted).child("truncated"))),
 			None => summary.child(div().text_color(cx.theme().red).child(entry.error.clone().unwrap_or_default())),
 		}
-	}
-
-	fn render_status_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-		let theme = cx.theme();
-		let mode = self.focused_editor_mode(window, cx);
-
-		let (message, color) = match (&self.error_message, mode) {
-			_ if self.pending_key == PendingKey::ClearHistory => {
-				("Press Ctrl-c again to clear history".to_string(), theme.red)
-			},
-			(Some(error), _) => (format!("Error: {error}"), theme.red),
-			_ if self.screen == Screen::Settings => (String::new(), theme.yellow),
-			(None, Some(Mode::Normal)) => ("Leave editor: Esc".to_string(), theme.yellow),
-			(None, Some(_)) => (String::new(), theme.yellow),
-			(None, None) => {
-				("Help: ? | Switch focus: Tab | Send request: Enter | Settings: Ctrl-,".to_string(), theme.yellow)
-			},
-		};
-
-		h_flex()
-			.h(rems(1.625))
-			.flex_none()
-			.px_3()
-			.gap_3()
-			.text_sm()
-			.border_t_1()
-			.border_color(theme.border)
-			.bg(theme.status_bar)
-			.when_some(mode, |bar, mode| {
-				bar.child(div().font_weight(FontWeight::BOLD).text_color(theme.cyan).child(format!("-- {mode} --")))
-			})
-			.child(div().flex_1().text_color(color).child(message))
-			.child(div().text_color(theme.magenta).child(format!(
-				"{} v{}",
-				env!("CARGO_PKG_NAME"),
-				env!("CARGO_PKG_VERSION")
-			)))
 	}
 }
 

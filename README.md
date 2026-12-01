@@ -4,7 +4,7 @@
 - vim mode support in URL, Headers, Body, Query and response
 - syntax highlighting for JSON, XML and HTML bodies
 - curl parsing
-- settings (Ctrl-,): system, light or dark theme, fonts, zoom
+- settings (gear icon or Ctrl-,): system, light or dark theme, fonts, zoom
 
 ## Requirements
 

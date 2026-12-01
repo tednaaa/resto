@@ -1,5 +1,5 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
 	AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
 	StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems, transparent_black,
@@ -199,11 +199,29 @@ impl Resto {
 			v_flex()
 				.w(rems(40.))
 				.gap_1()
-				.child(div().pb_3().text_xl().font_weight(FontWeight::BOLD).child("Settings"))
+				.child(
+					h_flex()
+						.pb_3()
+						.gap_2()
+						.child(
+							Button::new("close-settings")
+								.ghost()
+								.small()
+								.icon(IconName::ArrowLeft)
+								.tooltip("Back (Esc)")
+								.on_click(cx.listener(|app, _, window, cx| app.close_settings(window, cx))),
+						)
+						.child(div().text_xl().font_weight(FontWeight::BOLD).child("Settings")),
+				)
 				.children(SettingRow::ALL.into_iter().enumerate().map(|(index, row)| self.render_setting_row(index, row, cx)))
 				.child(
 					div().pt_3().text_sm().text_color(muted).child("Select: j/k | Change: h/l | Choose font: Enter | Back: Esc"),
-				),
+				)
+				.child(div().pt_6().text_sm().text_color(muted).child(format!(
+					"{} v{}",
+					env!("CARGO_PKG_NAME"),
+					env!("CARGO_PKG_VERSION")
+				))),
 		)
 	}
 
